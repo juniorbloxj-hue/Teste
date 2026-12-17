@@ -1,0 +1,87 @@
+name: Gerar APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar o projeto
+        run: |
+          mkdir -p proj sdk
+          for z in *.zip; do
+            [ -f "$z" ] || continue
+            case "$z" in
+              Twist3D*) unzip -q -o "$z" -d proj ;;
+              *) mkdir -p "sdk/${z%.zip}" && unzip -q -o "$z" -d "sdk/${z%.zip}" ;;
+            esac
+          done
+          if [ -z "$(ls -A proj)" ]; then
+            echo "Sem Twist3D*.zip na raiz: usando as pastas do repositorio"
+            mkdir -p proj/Twist3D
+            rsync -a --exclude proj --exclude sdk --exclude .git ./ proj/Twist3D/
+          fi
+          P="$(ls -d proj/*/ | head -n 1)"
+          echo "PROJ=$P" >> $GITHUB_ENV
+          # SDK do Discord (opcional): qualquer outro .zip na raiz com discordpp.h e a .so
+          H="$(find sdk -name discordpp.h | head -n 1)"
+          if [ -n "$H" ]; then
+            mkdir -p "${P}app/src/main/cpp/discord_sdk/include"
+            cp -r "$(dirname "$H")"/. "${P}app/src/main/cpp/discord_sdk/include/"
+            S="$(find sdk -name 'libdiscord*.so' | grep -i arm64 | head -n 1)"
+            if [ -z "$S" ]; then S="$(find sdk -name 'libdiscord*.so' | head -n 1)"; fi
+            if [ -n "$S" ]; then
+              mkdir -p "${P}app/src/main/jniLibs/arm64-v8a"
+              cp "$S" "${P}app/src/main/jniLibs/arm64-v8a/libdiscord_partner_sdk.so"
+              echo "SDK do Discord encontrado"
+            else
+              echo "Achei o discordpp.h mas nao a .so: seguindo sem Discord"
+              rm -rf "${P}app/src/main/cpp/discord_sdk/include"
+            fi
+          else
+            echo "Sem SDK do Discord: o app sai sem a atividade no perfil"
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Compilar
+        working-directory: ${{ env.PROJ }}
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Renomear o APK
+        run: |
+          mkdir -p saida
+          cp ${{ env.PROJ }}app/build/outputs/apk/release/*.apk saida/Twist3D.apk
+          ls -la saida
+
+      - name: Publicar o APK solto (sem zip)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "apk-${{ github.run_number }}" saida/Twist3D.apk \
+            --repo "${{ github.repository }}" \
+            --title "Twist3D APK #${{ github.run_number }}" \
+            --notes "APK gerado automaticamente. Baixe o arquivo Twist3D.apk abaixo."
+
+      - name: Guardar o APK (reserva, vem em zip)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Twist3D-APK
+          path: saida/Twist3D.apk
